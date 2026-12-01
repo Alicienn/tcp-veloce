@@ -2,6 +2,8 @@
 
 **A Formally Verified, 100% Client-Side Cross-Layer TCP Stack for Low-Latency and High-Throughput Internet Access.**
 
+> **AI Notice (Gemini 4 Neon):** This repository—including the Linux kernel modules, ns-3 model, Lean 4 formal proofs, benchmark scripts, and research paper—was designed, implemented, and documented with AI assistance (**Gemini 4 Neon**) under human direction. All formal proofs were mechanically verified by `lean` (0 `sorry`), and all empirical results were measured directly on Linux 6.8 and live Internet connections; however, this remains a research proof-of-concept and should be independently reviewed and tested before production deployment.
+
 TCP-Veloce is a purely client-side Linux L2--L4 optimization stack that improves real-world upload speed, live HTTPS web responsiveness, and download bufferbloat latency **without modifying remote servers, CDNs, or ISP routers** while remaining 100% compatible with standard RFC TCP/IP.
 
 - **Research Paper**: [paper/tcp_veloce_paper.pdf](paper/tcp_veloce_paper.pdf)
