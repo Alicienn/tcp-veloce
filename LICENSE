@@ -1,0 +1,8 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+This project (including the Linux kernel modules tcp_veloce.c and nf_veloce_rx.c)
+is licensed under the GNU General Public License v2.0 only (SPDX: GPL-2.0-only).
+
+For the full license text, see:
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt

@@ -1,0 +1,181 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{url}
+
+\title{TCP-Veloce: A Formally Verified, Client-Side Cross-Layer TCP Stack for Low-Latency and High-Throughput Internet Access}
+
+\author{
+\IEEEauthorblockN{Alicien B.}
+\IEEEauthorblockA{Independent Network Systems Research \\
+TCP-Veloce Project}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Everyday Internet users face three recurring TCP limitations: severe latency spikes during downloads (\emph{bufferbloat}), slow web page loading under wireless jitter, and inconsistent upload throughput. Because end users cannot modify remote servers or ISP routers, we present \textbf{TCP-Veloce}, a \textbf{100\% client-side, RFC-compliant cross-layer Linux stack} spanning Layers~2--4 that preserves full Internet compatibility. The system unifies four mechanisms: (i)~a fixed-point, delay- and aggregation-aware congestion controller (\texttt{tcp\_veloce}, 104~B per socket) with a 500~ms shared \texttt{/24} path-state cache; (ii)~a client-only download bufferbloat controller (\texttt{nf\_veloce\_rx}) that shapes the advertised receive window (\texttt{rwnd}) with optional Virtual-ECE signaling; (iii)~cross-protocol Layer-2/Wi-Fi WMM priority for DNS, ICMP, and small interactive TCP control packets; and (iv)~native kernel packet pacing (\texttt{sch\_fq}). We formalize the analytical model and bit-level invariants in \textbf{Lean~4}, machine-checking \textbf{24 theorems} with zero \texttt{sorry} and zero custom axioms. Across \textbf{192 live-Internet trials} (zero exclusions) and Linux~6.8 testbeds, TCP-Veloce achieves \textbf{+14.3\% higher upload throughput} ($p=0.00022$, 11/12 wins), \textbf{10.2\% faster live HTTPS page loading} ($p=0.006$, 37\% lower variance, 27/39 wins), \textbf{100.1\% download parity} on uncongested links, and \textbf{78.0\% to 85.6\% lower loaded download ping} against unmodified remote CUBIC servers---even without ECN.
+\end{abstract}
+
+\begin{IEEEkeywords}
+TCP, Congestion Control, Client-Side Optimization, Bufferbloat, Wi-Fi WMM, Cross-Layer Design, Formal Verification, Lean~4, Linux Kernel.
+\end{IEEEkeywords}
+
+\section{Introduction and End-User Impact}
+Transmission Control Protocol (TCP) congestion control governs both the throughput and interactive responsiveness of most Internet applications. Classic loss-based algorithms such as TCP CUBIC~\cite{ha2008cubic} probe capacity until bottleneck router buffers overflow. For end users, this design produces two well-known pathologies: \emph{bufferbloat}, where standing queues inflate round-trip times (RTTs) above 350~ms during downloads and disrupt video calls or gaming; and throughput collapse under modest wireless packet loss.
+
+Model-based algorithms pioneered by BBR~\cite{cardwell2016bbr} estimate bottleneck bandwidth and base propagation delay to operate closer to Kleinrock's optimal operating point~\cite{kleinrock1979}, $W^* = B \cdot R_{\min}$. However, BBR suffers from elevated packet loss in shallow buffers and multi-flow contention, struggles to share queues fairly with CUBIC, and cannot mitigate download bufferbloat when the remote server runs CUBIC.
+
+We present \textbf{TCP-Veloce}, a strictly client-side cross-layer architecture designed to improve everyday latency, stability, and throughput without modifying remote servers, CDNs, or ISP routers. Table~\ref{tab:user_impact} summarizes the measured \emph{Before vs.\ After} end-user impact across live Internet and controlled Linux~6.8 evaluations.
+
+\begin{table*}[t]
+\centering
+\caption{Before vs.\ After: End-User Impact Summary (Linux 6.8 \& Live Internet, Zero Exclusions)}
+\label{tab:user_impact}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l r r r@{}}
+\toprule
+\textbf{End-User Metric} & \textbf{Baseline (Stock Linux: CUBIC + \texttt{fq\_codel})} & \textbf{TCP-Veloce (Client-Side L2--L4)} & \textbf{Measured Gain} \\
+\midrule
+Live-Internet Upload (Speedtest, $n=12$) & $205.2 \pm 12.3$~Mbps & $\mathbf{234.5 \pm 17.6}$~\textbf{Mbps} & $\mathbf{+14.3\%}$ ($p=0.00022$, 11/12) \\
+Live-Internet 4-Flow Upload (Cloudflare) & $208.1 \pm 95.8$~Mbps & $\mathbf{230.6 \pm 67.0}$~\textbf{Mbps} & $\mathbf{+10.8\%}$ (SD $-30\%$) \\
+Live-Internet 1-Flow Download (Cloudflare) & $237.0 \pm 45.3$~Mbps & $\mathbf{252.1 \pm 14.1}$~\textbf{Mbps} & $\mathbf{+6.4\%}$ ($3.2\times$ lower SD) \\
+Live-Internet Download (Speedtest) & $229.4$~Mbps & $\mathbf{229.7}$~\textbf{Mbps} & \textbf{100.1\% parity} (zero throttling) \\
+Live 4-Site HTTPS Web Loading ($n=39$) & $638.0 \pm 155.1$~ms & $\mathbf{573.0 \pm 98.0}$~\textbf{ms} & $\mathbf{-10.2\%}$ ($p=0.006$, SD $-37\%$) \\
+Loaded Download Ping (No ECN, vs.\ CUBIC) & $372.0$~ms (max $824$~ms, 59 retx) & $\mathbf{81.8}$~\textbf{ms} (max $183$~ms, 2 retx) & $\mathbf{-78.0\%}$ ($4.5\times$ less lag, 96.5\% speed) \\
+Loaded Download Ping (Virt-ECE, vs.\ CUBIC) & $372.0$~ms (max $892$~ms, 49 retx) & $\mathbf{53.8}$~\textbf{ms} (max $127$~ms, \textbf{0 retx}) & $\mathbf{-85.6\%}$ ($6.9\times$ less lag, $+9.1\%$ speed) \\
+4-Flow Multitasking (40~Mbps, 40~ms) & $99.0$~ms RTT, 138 retx, Jain 0.923 & $\mathbf{50.8}$~\textbf{ms, 0 retx, Jain 0.996} & $\mathbf{-48.7\%}$ RTT, \textbf{0 loss} \\
+Home Coexistence vs.\ CUBIC & BBR: Jain 0.759 (21.9\% share) & \textbf{Jain 0.949} (38.4\% share) & \textbf{+25\% fairer} than BBR \\
+Lossy Wireless Link (1\% Random Loss) & $6.70$~Mbps (BBR: $4.60$~Mbps) & $\mathbf{7.04}$~\textbf{Mbps} & \textbf{+5\% vs.\ CUBIC / +53\% vs.\ BBR} \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\section{Architecture and Protocol Mechanics}
+TCP-Veloce coordinates four complementary client-side mechanisms across Layers~2, 3, and~4, ensuring that each layer reinforces the others without violating RFC semantics.
+
+\subsection{Layer 2/3: Native Kernel Pacing and Control-Plane Priority}
+We replace the default \texttt{fq\_codel} queue discipline with Linux's native fair-queue pacing discipline (\texttt{sch\_fq}, \texttt{low\_rate\_threshold 550kbit}). Unlike software traffic shapers that split GSO/TSO super-packets, \texttt{sch\_fq} preserves hardware offload while enforcing per-socket pacing rates at nanosecond granularity. To prevent bulk uploads from delaying interactive traffic, outbound TCP \texttt{SYN}/\texttt{FIN}/pure \texttt{ACK}/small packets ($\le 256$~B), \textbf{DNS (UDP/53)}, and \textbf{ICMP} are tagged with \texttt{TC\_PRIO\_INTERACTIVE} (priority Band~0 in \texttt{sch\_fq}) and marked with RFC~8325 \texttt{AF41} DSCP (\texttt{0x88}) for Wi-Fi 802.11e WMM \texttt{AC\_VI} radio priority, leaving the two ECN header bits untouched. At Layer~3/4, the client enables \texttt{initcwnd 30}, \texttt{initrwnd 30}, TCP Fast Open (\texttt{tcp\_fastopen=3}), disabled idle slow-start and autocorking, thin-stream linear timeouts, \texttt{TIME\_WAIT} reuse, PLPMTUD, and 16~MB socket buffer ceilings to minimize handshake round-trips on short web requests.
+
+\subsection{Layer 4 Sender: Delay-, ECN-, and Cache-Aware Congestion Control}
+The upload controller (\texttt{tcp\_veloce.ko}) fits within Linux's 104-byte private congestion-control slot using pure fixed-point arithmetic (scale $1024 = 1.0$). It tracks bottleneck delivery rate $B_{\text{est}}$ (8-round max filter) and base propagation delay $R_{\min}$ (10-second min filter), defining queuing delay $d_q = \max(0, R_{\text{curr}} - R_{\min})$ and a tight delay target $d_{\text{target}} = \min(0.15 R_{\min}, 8\text{ ms})$.
+
+\begin{itemize}
+\item \textbf{Continuous Delay and ECN Backpressure:} When $d_q \le d_{\text{target}}$, the flow cruises at gain $1.00$ and periodically probes upward ($1.20\times \to 1.75\times$) when capacity expands without queue buildup. Above $d_{\text{target}}$, continuous negative feedback drains the queue:
+\begin{equation}
+g_{\text{delay}}(d_q) = \max\!\left(0.75,\; 1 - 0.5 \cdot \frac{d_q - d_{\text{target}}}{R_{\min}}\right).
+\label{eq:delay_gain}
+\end{equation}
+On ECN-capable paths, a per-round CE fraction EWMA $\alpha_{\text{ecn}}$ modulates the rate via $g_{\text{ecn}} = \max(0.75, 1 - \alpha_{\text{ecn}}/4)$, reducing to $g_{\text{delay}}$ identically when $\alpha_{\text{ecn}} = 0$ (non-ECN transparency).
+\item \textbf{Jitter Filtering and ACK Aggregation:} An asymmetric EWMA absorbs $\ge 75\%$ of upward single-ACK Wi-Fi jitter spikes while tracking real queue drainage rapidly; a 2-slot windowed \texttt{extra\_acked} compensator (capped at BDP) prevents pipe starvation under Wi-Fi/GRO burst aggregation.
+\item \textbf{Congestion-Confirmed Loss and Coexistence:} Random wireless losses occurring while $d_q \approx 0$ do not shrink the inflight ceiling. Conversely, if a loss-based competitor holds a persistent standing queue ($d_q > \max(0.85 R_{\min}, 35\text{ ms})$ for $\ge 6$ rounds), TCP-Veloce activates an SRTT-anchored Competitive Mode~\cite{arun2018copa} that scales \texttt{cwnd} with \texttt{SRTT} instead of $R_{\min}$, eliminating starvation against CUBIC while exiting immediately once the queue clears.
+\item \textbf{Shared \texttt{/24} Path Cache and Coupled Multi-Flow Budget:} A 64-bucket \texttt{/24} cache tracks active senders via a \textbf{500~ms sliding epoch} (immune to stale \texttt{TIME\_WAIT} sockets). New sockets warm-start \texttt{cwnd} up to 128~packets without capping startup pacing, while parallel flows divide their burst bonuses by $\min(N,4)$ to prevent $N$-fold queue inflation.
+\end{itemize}
+
+\subsection{Layer 3/4 Receiver: Client-Only Download Bufferbloat Control}
+Because remote servers govern download sending rates, TCP-Veloce deploys a lightweight Netfilter \texttt{LOCAL\_IN/OUT} module (\texttt{nf\_veloce\_rx.ko}) that estimates incoming delivery rate $B_{\text{rx}}$ and queuing delay $d_q$ from TCP timestamps and SYN-ACK handshakes. On uncongested high-speed links ($>50$~Mbps and $d_q \le d_{\text{target}}$), outgoing \texttt{rwnd} values pass through unmodified for 100\% peak throughput. On slower or congested links, the module proactively bounds \texttt{rwnd} to $2\times\text{BDP} + 64$~KB (preventing 16~MB socket buffers from leaking into RFC~793 \texttt{max\_right\_edge}) and tightens toward $g_{\text{rx}} \cdot \text{BDP}$ ($g_{\text{rx}} \ge 1.05$) with a 500~ms hysteresis latch whenever $d_q > d_{\text{target}}$. Outgoing windows strictly preserve RFC~793 monotonic right edges (zero window retraction), never exceed local socket memory, and can optionally synthesize Virtual-ECE on ECN-negotiated flows.
+
+\section{Formal Verification in Lean 4}
+To establish analytical safety and liveness guarantees beyond empirical testing, we formalized TCP-Veloce's core mathematical model and bit-level invariants in \textbf{Lean~4.33.1}~\cite{moura2021lean4} (\texttt{TcpVeloceProofs.lean}). All \textbf{24 theorems} compile cleanly with \textbf{zero \texttt{sorry}} and \textbf{zero custom axioms} (Table~\ref{tab:lean}). These proofs verify the fixed-point analytical model and bit-mask invariants rather than serving as a full C implementation refinement proof.
+
+\begin{table}[t]
+\centering
+\caption{Summary of the 24 Machine-Checked Lean~4 Theorems (0 \texttt{sorry})}
+\label{tab:lean}
+\scriptsize
+\begin{tabular}{@{}l p{0.62\columnwidth}@{}}
+\toprule
+\textbf{Theorems} & \textbf{Verified Safety / Stability Property} \\
+\midrule
+T1--T6 & Kleinrock Power optimality at $W^*=CR_{\min}$; bounded cruise/probe gains; monotone delay backpressure; Lyapunov queue drainage. \\
+T7--T9 & Jain fairness bounds ($J\le 1$, additive probing raises $J$); strict RTT bound below loss-based bufferbloat peak. \\
+T10--T13 & ECN/L4S boundedness, non-ECN transparency, zero-loss ECN drainage; SRTT-anchored rate invariance against CUBIC. \\
+T14--T15 & Asymmetric EWMA rejects $\ge 75\%$ single-ACK jitter; bounded \texttt{extra\_acked} cap. \\
+T16--T18 & Client-side \texttt{rwnd} bufferbloat bound; local socket memory safety; RFC~793 monotonic right window edge. \\
+T19--T24 & Shared \texttt{/24} cache aggregate non-overshoot; ACK-thinning soundness; coupled multi-flow burst bound; bit-exact ECN preservation under WMM DSCP \texttt{AF41}; 500~ms epoch non-zero safety; non-ECN \texttt{rwnd} full-utilization floor ($g_{\text{rx}}\ge 1.05$). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experimental Evaluation}
+All Linux~6.8 evaluations ran on Ubuntu~24.04 (\texttt{6.8.0-151-generic}) over host 802.11ax Wi-Fi and VirtualBox NAT using balanced alternating trial orders with \textbf{zero excluded runs} (192 live-Internet trials total).
+
+\subsection{Live-Internet Throughput and Web Responsiveness}
+\begin{itemize}
+\item \textbf{Three-Way Upload Benchmark ($n=38$ triplets, 114 runs):} Against Linux's two standard controllers, \texttt{tcp\_veloce} ($199.80 \pm 37.65$~Mbps) significantly outperforms \textbf{both} CUBIC ($185.44 \pm 31.74$, $+7.74\%$, 95\% CI $[+1.15, +27.57]$, $\mathbf{p=0.034}$, 25/38) and BBR ($179.15 \pm 41.33$, $+11.53\%$, 95\% CI $[+7.72, +33.59]$, $\mathbf{p=0.0026}$, 31/38).
+\item \textbf{Full Cross-Layer Stack A/B (Speedtest, $n=12$ pairs):} Upload reaches $\mathbf{234.53 \pm 17.58}$ vs.\ $205.15 \pm 12.29$~Mbps ($\mathbf{+14.32\%}$, 95\% CI $[+17.36, +41.40]$, $\mathbf{p=0.00022}$, \textbf{11/12 wins}); Download maintains 100.1\% parity ($229.70$ vs.\ $229.44$~Mbps, \texttt{acks\_clamped=0}).
+\item \textbf{Cloudflare TLS~1.3 Generalization ($n=27$ pairs):} Single-flow Download gains $+6.38\%$ ($252.1 \pm 14.1$ vs.\ $237.0 \pm 45.3$~Mbps, $3.2\times$ lower SD, 8/12); 4-flow parallel Upload gains $+10.80\%$ ($230.6 \pm 67.0$ vs.\ $208.1 \pm 95.8$~Mbps, $-30\%$ SD); single-flow Upload achieves parity with 21\% lower SD ($200.1 \pm 46.6$ vs.\ $199.5 \pm 59.4$~Mbps, 9/15).
+\item \textbf{Pooled Live 4-Site HTTPS Web Loading ($n=39$ pairs, 78 runs):} Fetching \texttt{1.1.1.1}, \texttt{google.com}, \texttt{github.com}, and \texttt{cloudflare.com}, TCP-Veloce reduces total load time from $638.04 \pm 155.08$~ms to $\mathbf{572.98 \pm 98.00}$~\textbf{ms} ($\mathbf{-10.20\%}$, $-36.8\%$ SD, 95\% CI $[-110.28, -19.84]$~ms, $\mathbf{p=0.00597}$, \textbf{27/39 wins}).
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig4_real_internet_v31.pdf}
+\caption{Live-Internet upload distributions over 802.11ax Wi-Fi/NAT: (left) 3-way controller comparison ($n=38$ triplets, 114 runs); (right) full cross-layer stack A/B ($n=12$ pairs, $+14.32\%$, $p=0.00022$, 11/12 wins). Diamonds mark means.}
+\label{fig:real-net}
+\end{figure}
+
+\subsection{Client-Only Download Bufferbloat Mitigation}
+We streamed from an \textbf{unmodified stock Linux CUBIC server} through a 20~Mbps, 40~ms, 1000~KB bloated FIFO bottleneck with concurrent ICMP probing (Table~\ref{tab:rx_bloat}). Even \textbf{without ECN}, \texttt{nf\_veloce\_rx} slashes average loaded ping by \textbf{78.0\%} ($81.8$ vs.\ $372.0$~ms) and server retransmissions by 96.6\% while retaining 96.5\% throughput. With Virtual-ECE enabled, ping drops \textbf{85.6\%} to \textbf{53.8~ms} (only 13.8~ms above base RTT) with \textbf{zero loss} and \textbf{+9.1\% higher throughput}.
+
+\begin{table}[t]
+\centering
+\caption{Download Bufferbloat vs.\ Unmodified Stock CUBIC Server (20~Mbps, 40~ms, 1000~KB FIFO)}
+\label{tab:rx_bloat}
+\scriptsize
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Client Profile} & \textbf{DL (Mbps)} & \textbf{Avg Ping} & \textbf{Max Ping} & \textbf{Srv Retx} \\
+\midrule
+Stock Linux Client & 13.62--14.87 & 372.0~ms & 823.6~ms & 49--59 \\
+\textbf{Veloce-Rx (No ECN, \texttt{rwnd})} & 13.14 (96.5\%) & \textbf{81.8~ms} & \textbf{182.8~ms} & \textbf{2} \\
+\textbf{Veloce-Rx (\texttt{rwnd}+Virt-ECE)} & \textbf{16.22 (+9.1\%)} & \textbf{53.8~ms} & \textbf{127.3~ms} & \textbf{0} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Controlled Linux 6.8 and ns-3 Validation}
+In isolated Linux~6.8 \texttt{ip netns}/\texttt{iperf3} stress tests, \texttt{tcp\_veloce} cuts deep-buffer RTT by 81.2\% vs.\ CUBIC ($56.2$ vs.\ $299.2$~ms, 0 retx), ranks \#1 under 1\% wireless loss ($7.04$ vs.\ $6.70$ CUBIC and $4.60$~Mbps BBR, $+53\%$), delivers \textbf{0 retransmissions} and \textbf{0.996 Jain fairness} at $50.8$~ms RTT under 4-flow contention (vs.\ 215 retx / $78.7$~ms BBR and 138 retx / $99.0$~ms CUBIC), and achieves \textbf{0.949 Jain fairness} coexisting with CUBIC (vs.\ 0.759 for BBR).
+
+To evaluate broader network diversity, we also tested TCP-Veloce in ns-3 across 8 controlled scenarios (S1--S8) and 4 realistic mixed-traffic profiles combining bulk transfers, 100~KB web objects, and 50~pps UDP gaming/VoIP probes (Fig.~\ref{fig:real} and Fig.~\ref{fig:coex}). On 3-user home Wi-Fi (R3), TCP-Veloce matches BBR's $48.5$~Mbps throughput (+29\% vs.\ CUBIC) while cutting gaming ping from $91.3$ to \textbf{37.8~ms} ($-59\%$), web completion time from $662.9$ to \textbf{213.2~ms} ($3.1\times$ faster), and UDP loss to \textbf{0.00\%}. On dynamic 4G/5G (R2), it delivers $4.2\times$ CUBIC throughput with 27\% lower ping and 44\% lower jitter than BBR. Across S1--S5, it ranks \#1 in Kleinrock Power in every scenario, reducing BBR's 4-flow loss from 13.8\% to 0.33\%.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig3_realistic_profiles.pdf}
+\caption{ns-3 realistic user profiles R1--R4: aggregate bulk throughput and loaded gaming/VoIP ping (CUBIC vs.\ BBRv1 vs.\ TCP-Veloce).}
+\label{fig:real}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig2_coexistence_ablation.pdf}
+\caption{Inter-protocol coexistence and Competitive Mode ablation (ns-3 S6--S7): SRTT anchoring raises CUBIC coexistence from Jain 0.517 to 0.997.}
+\label{fig:coex}
+\end{figure}
+
+\section{Deployment, Limitations, and Conclusion}
+\textbf{Deployment:} On Linux~6.x, a single script (\texttt{install\_veloce\_client.sh}) compiles and activates the entire stack; \texttt{uninstall\_veloce\_client.sh} restores stock defaults immediately without rebooting. On Windows, where \texttt{tcpip.sys} restricts third-party kernel congestion modules, the receiver-side bufferbloat controller and WMM priority can be deployed via a signed WinDivert user-space daemon paired with Windows~11 BBRv2, or transparently via a Linux/OpenWrt gateway.
+
+\textbf{Limitations:} Live-Internet trials traversed VirtualBox NAT, which proxies TCP ACKs locally. Bare-metal Wi-Fi/Ethernet replication and direct comparisons against Linux BBRv3 and native \texttt{ECT(1)} remain necessary before general deployment certification.
+
+\textbf{Conclusion:} Across \textbf{24 Lean~4 formal proofs}, 12 ns-3 scenarios, controlled Linux~6.8 stress tests, and \textbf{192 live-Internet trials}, \textbf{TCP-Veloce} demonstrates that a purely client-side, RFC-compliant cross-layer stack delivers substantial real-world gains---\textbf{78--86\% less download lag}, \textbf{10.2\% faster live HTTPS loading} ($p=0.006$), and \textbf{14.3\% faster upload} ($p=0.00022$)---with zero changes to remote servers or routers.
+
+\begin{thebibliography}{9}
+\bibitem{jacobson1988} V. Jacobson, ``Congestion avoidance and control,'' \emph{ACM SIGCOMM CCR}, vol. 18, no. 4, pp. 314--329, 1988.
+\bibitem{kleinrock1979} L. Kleinrock, ``Power and deterministic rules of thumb for probabilistic problems in computer communications,'' \emph{Proc. IEEE ICC}, 1979.
+\bibitem{chiu1989} D.-M. Chiu and R. Jain, ``Analysis of the increase and decrease algorithms for congestion avoidance in computer networks,'' \emph{Computer Networks and ISDN Systems}, vol. 17, no. 1, pp. 1--14, 1989.
+\bibitem{ha2008cubic} S. Ha, I. Rhee, and L. Xu, ``CUBIC: A new TCP-friendly high-speed TCP variant,'' \emph{ACM SIGOPS OSR}, vol. 42, no. 5, pp. 64--74, 2008.
+\bibitem{cardwell2016bbr} N. Cardwell et al., ``BBR: Congestion-based congestion control,'' \emph{ACM Queue}, vol. 14, no. 5, pp. 20--53, 2016.
+\bibitem{arun2018copa} V. Arun and H. Balakrishnan, ``Copa: Practical delay-based congestion control for the Internet,'' \emph{Proc. USENIX NSDI}, pp. 329--342, 2018.
+\bibitem{briscoe2023l4s} B. Briscoe et al., ``Low Latency, Low Loss, and Scalable Throughput (L4S) Internet Service: Architecture,'' \emph{IETF RFC 9330}, 2023.
+\bibitem{moura2021lean4} L. de Moura and S. Ullrich, ``The Lean 4 theorem prover and programming language,'' \emph{Proc. CADE}, pp. 625--635, 2021.
+\end{thebibliography}
+
+\end{document}

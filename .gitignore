@@ -1,0 +1,41 @@
+# Linux kernel module build artifacts
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+.*.cmd
+*.symvers
+*.order
+.tmp_versions/
+.Module.symvers.cmd
+.modules.order.cmd
+
+# Shared libraries & local binaries
+*.so
+*.a
+*.exe
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.synctex.gz
+
+# Python & OS
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# Local test logs & temporary captures
+*.pcap
+*.pcapng
+speedtest-results/
+/tmp/
